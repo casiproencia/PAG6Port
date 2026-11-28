@@ -1,0 +1,120 @@
+name: PAG6Port Windows x64
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/pag6port-windows.yml']
+  schedule:
+    - cron: '17 * * * *'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: pag6port-windows
+  cancel-in-progress: false
+jobs:
+  upstream:
+    if: github.repository == 'casiproencia/PAG6Port'
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.check.outputs.sha }}
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          read -r sha _ < <(git ls-remote https://github.com/amirshaker000/PAG6Port.git refs/heads/main)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          if [[ "$EVENT" == schedule ]]; then
+            count=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=PAG6Port-Win64-Zen3-$sha" --jq '[.artifacts[] | select(.expired == false)] | length')
+            if [[ "$count" != 0 ]]; then
+              echo "build=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "build=true" >> "$GITHUB_OUTPUT"
+  windows:
+    needs: upstream
+    if: needs.upstream.outputs.build == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: -Ctarget-cpu=znver3
+      UPSTREAM_SHA: ${{ needs.upstream.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: amirshaker000/PAG6Port
+          ref: ${{ needs.upstream.outputs.sha }}
+          persist-credentials: false
+      - name: Build and verify Windows x64
+        run: |
+          rustup show active-toolchain
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --profile fast --locked --target x86_64-pc-windows-msvc -p victory
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & .\target\x86_64-pc-windows-msvc\fast\victory.exe --help
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Prepare portable package
+        run: |
+          New-Item -ItemType Directory -Path package/scripts,package/fsr | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/fast/victory.exe package/
+          Copy-Item scripts/play-nvidia-8gb.cmd package/scripts/
+          Copy-Item LICENSE package/
+          git archive --format=zip --output=package/Fuentes-PAG6Port.zip HEAD
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          @'
+          @echo off
+          setlocal EnableExtensions DisableDelayedExpansion
+          set "VICTORY_RUNNER=%~dp0victory.exe"
+          set "VICTORY_DATA_DIR=%LOCALAPPDATA%\PAG6Port\data"
+          set "VICTORY_CACHE_DIR=%LOCALAPPDATA%\PAG6Port\cache\__BUILD__"
+          set "VICTORY_BVH_BUILDER=0"
+          set "VICTORY_RT_RESOLVE=0"
+          set "VICTORY_OWN_UPSCALER=0"
+          set "VICTORY_RENDER_SCALE="
+          set "GAME_DIR=D:\GTA VI v1.0.2.1"
+          if /i "%~1"=="50" set "VICTORY_RENDER_SCALE=0.5"
+          if /i "%~1"=="40" set "VICTORY_RENDER_SCALE=0.4"
+          if /i "%~1"=="33" set "VICTORY_RENDER_SCALE=0.33333333"
+          if not "%~1"=="" if not defined VICTORY_RENDER_SCALE (
+            echo Uso: %~nx0 [50^|40^|33]
+            exit /b 2
+          )
+          if not exist "%GAME_DIR%\game_scarlett_master.exe" (
+            echo Falta "%GAME_DIR%\game_scarlett_master.exe".
+            pause
+            exit /b 2
+          )
+          if defined VICTORY_FSR_DLL if not exist "%VICTORY_FSR_DLL%" set "VICTORY_FSR_DLL="
+          if not defined VICTORY_FSR_DLL if exist "%~dp0fsr\amd_fidelityfx_upscaler_dx12.dll" set "VICTORY_FSR_DLL=%~dp0fsr\amd_fidelityfx_upscaler_dx12.dll"
+          if not defined VICTORY_FSR_DLL (
+            echo Falta amd_fidelityfx_upscaler_dx12.dll.
+            echo Coloca la DLL legitima en la carpeta fsr o indica su ruta completa en VICTORY_FSR_DLL.
+            pause
+            exit /b 2
+          )
+          call "%~dp0scripts\play-nvidia-8gb.cmd" "%GAME_DIR%"
+          set "PAG6PORT_RESULT=%ERRORLEVEL%"
+          if not "%PAG6PORT_RESULT%"=="0" pause
+          exit /b %PAG6PORT_RESULT%
+          '@.Replace('__BUILD__', $env:UPSTREAM_SHA) | Set-Content package/Jugar-PAG6Port.bat -Encoding ascii
+          @'
+          Extrae el ZIP en D:\PAG6Port y ejecuta Jugar-PAG6Port.bat.
+          Usa una DLL legitima segun el README de PAG6Port o indica su ruta completa en VICTORY_FSR_DLL.
+          Debe ser amd_fidelityfx_upscaler_dx12.dll, DirectX 12 x64 con la API FidelityFX.
+          Los perfiles opcionales se ejecutan con Jugar-PAG6Port.bat 50, 40 o 33.
+          Git del proyecto: https://github.com/amirshaker000/PAG6Port
+          '@ | Set-Content package/LEEME.txt -Encoding ascii
+          'Coloca aqui amd_fidelityfx_upscaler_dx12.dll.' | Set-Content package/fsr/LEEME.txt -Encoding ascii
+          "Upstream: $env:UPSTREAM_SHA" | Set-Content package/BUILD.txt
+          Compress-Archive -Path package/* -DestinationPath PAG6Port-Win64-Zen3.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PAG6Port-Win64-Zen3-${{ needs.upstream.outputs.sha }}
+          path: PAG6Port-Win64-Zen3.zip
+          if-no-files-found: error
+          compression-level: 0
