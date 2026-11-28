@@ -29,7 +29,7 @@ jobs:
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           if [[ "$EVENT" == schedule ]]; then
-            count=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=PAG6Port-Win64-Zen3-$sha" --jq '[.artifacts[] | select(.expired == false)] | length')
+            count=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=PAG6Port-Win64-Zen3-FSR-$sha" --jq '[.artifacts[] | select(.expired == false)] | length')
             if [[ "$count" != 0 ]]; then
               echo "build=false" >> "$GITHUB_OUTPUT"
               exit 0
@@ -64,6 +64,11 @@ jobs:
           Copy-Item target/x86_64-pc-windows-msvc/fast/victory.exe package/
           Copy-Item scripts/play-nvidia-8gb.cmd package/scripts/
           Copy-Item LICENSE package/
+          $amd = 'https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.1.1/Kits/FidelityFX'
+          $dll = 'package/fsr/amd_fidelityfx_upscaler_dx12.dll'
+          Invoke-WebRequest "$amd/signedbin/amd_fidelityfx_upscaler_dx12.dll" -OutFile $dll
+          if ((Get-FileHash $dll -Algorithm SHA256).Hash -ne '3eab9a448db1ca09d5aba17d11df5b789649c11d60f1281f4be97bd007ac7d6d') { throw 'Unexpected AMD DLL SHA-256' }
+          Invoke-WebRequest "$amd/docs/license.md" -OutFile package/fsr/AMD-FidelityFX-LICENSE.md
           git archive --format=zip --output=package/Fuentes-PAG6Port.zip HEAD
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           @'
@@ -104,17 +109,15 @@ jobs:
           '@.Replace('__BUILD__', $env:UPSTREAM_SHA) | Set-Content package/Jugar-PAG6Port.bat -Encoding ascii
           @'
           Extrae el ZIP en D:\PAG6Port y ejecuta Jugar-PAG6Port.bat.
-          Usa una DLL legitima segun el README de PAG6Port o indica su ruta completa en VICTORY_FSR_DLL.
-          Debe ser amd_fidelityfx_upscaler_dx12.dll, DirectX 12 x64 con la API FidelityFX.
+          Incluye la DLL oficial del AMD FSR SDK 2.1.1 con su licencia.
+          Si Windows pide el runtime de Visual C++ x64: https://aka.ms/vc14/vc_redist.x64.exe
           Los perfiles opcionales se ejecutan con Jugar-PAG6Port.bat 50, 40 o 33.
           Git del proyecto: https://github.com/amirshaker000/PAG6Port
           '@ | Set-Content package/LEEME.txt -Encoding ascii
-          'Coloca aqui amd_fidelityfx_upscaler_dx12.dll.' | Set-Content package/fsr/LEEME.txt -Encoding ascii
           "Upstream: $env:UPSTREAM_SHA" | Set-Content package/BUILD.txt
-          Compress-Archive -Path package/* -DestinationPath PAG6Port-Win64-Zen3.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: PAG6Port-Win64-Zen3-${{ needs.upstream.outputs.sha }}
-          path: PAG6Port-Win64-Zen3.zip
+          name: PAG6Port-Win64-Zen3-FSR-${{ needs.upstream.outputs.sha }}
+          path: package/
           if-no-files-found: error
           compression-level: 0
